@@ -14,7 +14,8 @@ enum PopUpState {
   ST_RELEASE = 3,  // unused: release is handled inside ST_SEABED
   ST_DM      = 4,  // surface: Drifting Mode
   ST_LOWPWR  = 5,  // surface: survival / critical battery
-  ST_FRM     = 6   // surface: Fast Recovery Mode
+  ST_FRM     = 6,  // surface: Fast Recovery Mode
+  ST_VAL     = 7   // bench RF validation: closed buoy, on WiFi, fires bursts on command (val_mode.cpp)
 };
 
 // Human-readable state name for logs/serial (inline so it can live in this header).
@@ -27,6 +28,7 @@ inline const char* stateName(int s) {
     case ST_DM:      return "DM";
     case ST_LOWPWR:  return "LOWPWR";
     case ST_FRM:     return "FRM";
+    case ST_VAL:     return "VAL";
     default:         return "?";
   }
 }
@@ -57,7 +59,7 @@ inline const char* stateName(int s) {
 // 8 since the data-file-exhausted flag (EE_ADDR_DATA_DONE) was added: once the
 // seabed file has been sent to the end the buoy becomes a plain drifter and must
 // stay in LOWPWR, which it cannot decide from the battery alone.
-#define EEPROM_SIZE 8
+#define EEPROM_SIZE 9
 
 //------ DEFINITIONS for WiFi
 //#define WORK_office // comment when working from home
