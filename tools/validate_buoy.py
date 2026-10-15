@@ -148,6 +148,8 @@ def main():
     ap.add_argument("--tol", type=float, default=3.0); ap.add_argument("--gain", type=int, default=0)
     ap.add_argument("--uri"); ap.add_argument("--wait", type=int, default=600, help="max seconds waiting for the buoy")
     ap.add_argument("--no-listen", action="store_true", help="only command the buoy (Pluto read by another process)")
+    ap.add_argument("--confirm", action="store_true", help="hold the buoy in WAIT until Enter is pressed (or the file "
+                    "hardware/tests/rf_bench/GO exists): time to close it and put it in the fixture")
     a = ap.parse_args()
     if a.state not in (-1, *STATES): sys.exit("--state: 0 CONFIG, 1 DEPLOY, 2 SEABED, 4 DM, 5 LOWPWR, 6 FRM")
     refs = json.load(open(REF_FILE)) if os.path.exists(REF_FILE) else {}
@@ -171,6 +173,34 @@ def main():
     say(f"boya {a.buoy}: {info.get('mod')} {info.get('sat')}, bateria {info.get('bat')} V, wifi {info.get('rssi')} dBm, "
         f"despues de VAL -> {info.get('next')}, reloj {min(s.offsets):+.1f} s respecto al PC")
 
+    # No bursts on USB power: there the module confirms bursts it does not radiate, and a bench session
+    # right after prepare_buoy would otherwise fire before the buoy is closed and on its battery.
+    if not a.only_go:
+        warned_bat = False
+        while True:
+            try: bat = float(s.polls[-1].get("bat", 0))
+            except ValueError: bat = 0.0
+            if bat >= 3.3: break
+            if not warned_bat:
+                say(f"bateria {bat:.2f} V: la boya va por USB. Cierrala, ponla en el soporte y conecta la bateria; espero...")
+                warned_bat = True
+            if now() - t0 > a.wait: say("sin bateria en el tiempo de espera"); sys.exit(2)
+            time.sleep(1)
+        info = s.polls[-1]
+        if warned_bat: say(f"bateria {info.get('bat')} V")
+        if a.confirm:
+            flag = os.path.join(OUT, "GO")
+            if os.path.exists(flag): os.remove(flag)
+            say("la boya espera. Cierrala y colocala en el soporte; luego pulsa Enter (o crea el fichero GO)")
+            done = threading.Event()
+            def enter():
+                try: input(); done.set()
+                except Exception: pass
+            threading.Thread(target=enter, daemon=True).start()
+            while not done.is_set() and not os.path.exists(flag): time.sleep(0.5)
+            if os.path.exists(flag): os.remove(flag)
+            info = s.polls[-1]
+            say(f"confirmado: boya cerrada, bateria {info.get('bat')} V, wifi {info.get('rssi')} dBm. Empezamos")
     go = "GO" if a.state < 0 else f"GO {a.state} {a.sleep or 10}"
     if a.state < 0 and a.sleep: go = f"GO -1 {a.sleep}"
     if a.only_go:
@@ -191,6 +221,7 @@ def main():
                 b = s.bursts[-1]; last = nb
                 say(f"  rafaga {b['k']}/{b['n']}: modulo {'OK' if b['ok'] == '1' else 'RECHAZA'} en {b['dur']} ms; Pluto lleva {len(L.bursts)}")
             if nb >= a.n: time.sleep(4); break
+            if nb and now() - s.bursts[-1]["pc"] > 30: say(f"  sin mas informes en 30 s ({nb} de {a.n})"); break
             time.sleep(0.3)
         L.stop = True; time.sleep(0.5)
         v, rows = evaluate(s, list(L.bursts), ref, a.tol, a.n); v["ref"] = ref

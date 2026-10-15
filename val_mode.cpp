@@ -91,7 +91,10 @@ static void valBursts(int n, int spacingS) {
     const int32_t wait = (int32_t)spacingS * 1000 - (int32_t)(millis() - t0);
     if (k < n && wait > 0) delay(wait);
   }
-  for (int k = 0; k < n; k++) valGet(report[k]);           // valGet brings the WiFi back
+  // valGet brings the WiFi back; the first requests can fail while it reassociates, so each report retries.
+  for (int k = 0; k < n; k++) {
+    for (int attempt = 0; attempt < 5 && valGet(report[k]).length() == 0; attempt++) delay(1500);
+  }
 }
 
 void runValidationMode() {
