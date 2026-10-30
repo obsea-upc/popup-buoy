@@ -84,18 +84,11 @@ void ESP32_FTPClient::GetLastModifiedTime(const char  * fileName, char* result) 
 void ESP32_FTPClient::WriteClientBuffered(WiFiClient* cli, unsigned char * data, int dataLength) {
   if (!isConnected()) return;
 
-  size_t clientCount = 0;
-  for (int i = 0; i < dataLength; i++) {
-    clientBuf[clientCount] = data[i];
-    //client.write(data[i])
-    clientCount++;
-    if (clientCount > bufferSize - 1) {
-      cli->write(clientBuf, bufferSize);
-      clientCount = 0;
-    }
-  }
-  if (clientCount > 0) {
-    cli->write(clientBuf, clientCount);
+  // A short write means the socket stalled or died: flag it, or the caller would
+  // count a truncated file as sent.
+  if (cli->write(data, dataLength) != (size_t)dataLength) {
+    strcpy(outBuf, "Data write failed");
+    _isConnected = false;
   }
 }
 
@@ -271,14 +264,12 @@ void ESP32_FTPClient::InitFile(const char* type) {
   }
   FTPdbgn(type);
   client.println(F(type));
-  delay(100);
   GetFTPAnswer();
   FTPserialDebug("Send TYPE Response: ");
   FTPserialDebugln(outBuf);
 
   FTPdbgn("Send PASV");
   client.println(F("PASV"));
-  delay(100);
   GetFTPAnswer();
   FTPserialDebug("Send PASV Response: ");
   FTPserialDebugln(outBuf);

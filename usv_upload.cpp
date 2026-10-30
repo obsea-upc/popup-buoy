@@ -10,6 +10,8 @@
 #include <vector>
 #include <algorithm>
 
+#define SD_UPLOAD_FREQ_HZ 8000000
+
 // Globals owned by the main sketch (popup-buoy.ino).
 extern int idBuoy;
 extern int releaseFlag;
@@ -266,7 +268,7 @@ static int uploadFilesViaFTP(std::vector<String>& sdPaths, std::vector<String>& 
 
   int uploaded = 0;
   int lastLoggedDecile = 0;
-  static uint8_t buf[512];
+  static uint8_t buf[16384];  // large writes fill TCP segments: 512 B ran at half the rate
 
   for (size_t i = 0; i < nFiles; i++) {
     // WriteData/NewFile/CloseFile return void — isConnected() is the only
@@ -362,6 +364,16 @@ int tryUploadDataToUSV() {
   if (!connectToRaspWiFi()) {
     writeLogFile("tryUploadDataToUSV: no WiFi");
     return -1;
+  }
+
+  // Modem sleep delays every ACK to the next beacon. The buoy is on its own power budget
+  // only for minutes here, and a faster upload ends the radio's time on air sooner.
+  WiFi.setSleep(false);
+  // Faster reads for the upload. 8 MHz has margin: the card reads clean at 16 MHz, fails at 20.
+  // power_sleep restarts it at the default on the next wake.
+  SD.end();
+  if (!SD.begin(SS, SPI, SD_UPLOAD_FREQ_HZ)) {
+    SD.begin();
   }
 
   // Step 2: RTC sync + server identity
