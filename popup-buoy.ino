@@ -1064,7 +1064,16 @@ void loop() {
 
       // --- USV DATA UPLOAD --- offer SD data to a BlueBoat if one is in range
         #ifdef FRM_USV_UPLOAD
+          // A link lost mid-upload is normal at sea: restart the radio and go again straight
+          // away, the server only asks for what it is still missing. No WiFi at all means no
+          // boat in range, and that waits for the next cycle.
           int ret = tryUploadDataToUSV();
+          for (int retry = 1; retry <= 5 && ret != 0 && ret != -1; retry++) {
+            writeLogFile("USV upload failed (" + String(ret) + "), retry " + String(retry) + "/5");
+            wifiShutdown();
+            delay(3000);
+            ret = tryUploadDataToUSV();
+          }
           if (ret == 0) {
             // Upload confirmed. Stay in FRM (do NOT drop to DM) and sleep 4 min,
             // then run the full upload cycle again — keeps offering the server

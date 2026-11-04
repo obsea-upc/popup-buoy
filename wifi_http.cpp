@@ -319,6 +319,9 @@ bool sendHttpGetRequest(int idBoia, ActionType action, int &releaseFlag, Release
 }
 
 bool connectToRaspWiFi() {
+  // Start from a clean station: a link lost mid-upload can leave it half associated.
+  WiFi.disconnect(true);
+  delay(100);
   WiFi.begin(WIFI_SSID2, WIFI_PASS2);
   unsigned long startAttemptTime = millis();
 
