@@ -297,15 +297,21 @@ bool gpsAcquireSatellites() {
 // nonsense like 2072 indoors. A date before this firmware was built, or more
 // than RTC_GPS_MAX_YEARS after it, is rejected and logged, and the RTC is left
 // alone.
+// A GPS time this firmware can believe: not before it was built (a day of slack for the build
+// machine's time zone) and not more than RTC_GPS_MAX_YEARS after.
+static bool gpsTimePlausible(uint32_t g) {
+  const uint32_t built = DateTime(F(__DATE__), F(__TIME__)).unixtime() - 86400UL;
+  return g >= built && g <= built + RTC_GPS_MAX_YEARS * 365UL * 86400UL;
+}
+
 static void syncRtcFromGps() {
   if (!gps.date.isValid() || !gps.time.isValid()) return;
   const DateTime gpsNow(gps.date.year(), gps.date.month(), gps.date.day(),
                         gps.time.hour(), gps.time.minute(), gps.time.second());
   // __DATE__/__TIME__ are the build machine's local time; a day of slack covers
   // any time zone.
-  const uint32_t built = DateTime(F(__DATE__), F(__TIME__)).unixtime() - 86400UL;
   const uint32_t g = gpsNow.unixtime();
-  if (g < built || g > built + RTC_GPS_MAX_YEARS * 365UL * 86400UL) {
+  if (!gpsTimePlausible(g)) {
     writeLogFile("GPS date " + gpsNow.timestamp() + " rejected as implausible; RTC left alone");
     return;
   }
@@ -442,6 +448,15 @@ void gpsAcquireData(double &gpsLat, double &gpsLong, uint16_t &gpsYear, uint8_t 
   }
 
   gpsPowerOff();
+
+  // The message carries this time. A V1 receiver's nonsense date (2072, or 256 weeks back) used to
+  // go out as it was: CLS decoded 3293531346 (year 2074) and clamped it to 2038-01-19 (10 Nov 2026).
+  // Use the RTC instead, which prepare_buoy sets and a believable fix keeps right.
+  if (!gpsTimePlausible(epochTime)) {
+    const uint32_t rtcT = rtcExt.now().unixtime();
+    writeLogFile("GPS time " + String(epochTime) + " implausible, message time from the RTC: " + String(rtcT));
+    epochTime = rtcT;
+  }
 
   if (gpsFix) syncRtcFromGps();
 
