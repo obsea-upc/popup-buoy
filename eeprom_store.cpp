@@ -1,5 +1,6 @@
 #include "eeprom_store.h"
 #include "logging.h"   // for writeLogFile
+#include "conf.h"      // for the state numbers
 #include <EEPROM.h>
 
 // Globals owned by the main sketch (popup-buoy.ino).
@@ -144,4 +145,16 @@ void eepromSaveDataDone(bool done) {
 
 bool eepromReadDataDone() {
   return EEPROM.read(EE_ADDR_DATA_DONE) == 1;
+}
+
+// ------- State after VAL (addr 8) -------
+void eepromSaveValNext(int state) {
+  EEPROM.write(EE_ADDR_VAL_NEXT, state);
+  EEPROM.commit();
+  delay(10);
+}
+
+int eepromReadValNext() {
+  const int s = EEPROM.read(EE_ADDR_VAL_NEXT);
+  return (s >= ST_CONFIG && s <= ST_FRM && s != ST_RELEASE) ? s : ST_DM;
 }

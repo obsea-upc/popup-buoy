@@ -38,6 +38,7 @@
 #include "adc.h"
 #include "ftp_download.h"
 #include "usv_upload.h"
+#include "val_mode.h"
 #include "satellite_spp.h"
 #include "satellite_tx.h"
 #include "config.h"
@@ -186,14 +187,14 @@ void setup() {
       digitalWrite(KIM_ONOFF_V1, HIGH);
     }
     digitalWrite(SD_card, HIGH);
-    if (currentState == ST_DM or currentState == ST_LOWPWR or currentState == ST_FRM) {
+    if (currentState == ST_DM or currentState == ST_LOWPWR or currentState == ST_FRM or currentState == ST_VAL) {
       digitalWrite(GPS_KIM, HIGH);
     } else{
       digitalWrite(GPS_KIM, LOW);
     }
 
   //------- EXTERNAL RTC SETUP---------------------------------------------------------------------------
-    if (currentState == ST_CONFIG or currentState == ST_DEPLOY or currentState == ST_SEABED or currentState == ST_RELEASE or currentState == ST_DM or currentState == ST_LOWPWR or currentState == ST_FRM) {
+    if (currentState == ST_CONFIG or currentState == ST_DEPLOY or currentState == ST_SEABED or currentState == ST_RELEASE or currentState == ST_DM or currentState == ST_LOWPWR or currentState == ST_FRM or currentState == ST_VAL) {
       Wire.begin();  // initialise I2C bus -> 100000 Hz (sda pin 21, scl pin 22)
 
       // initializing the rtc
@@ -276,7 +277,7 @@ void setup() {
 
   //------- SD CARD SETUP ----------------------------------------------------------------------------------
     delay(100);
-    if (currentState == ST_CONFIG or currentState == ST_DEPLOY or currentState == ST_SEABED or currentState == ST_RELEASE or currentState == ST_DM or currentState == ST_LOWPWR or currentState == ST_FRM) {
+    if (currentState == ST_CONFIG or currentState == ST_DEPLOY or currentState == ST_SEABED or currentState == ST_RELEASE or currentState == ST_DM or currentState == ST_LOWPWR or currentState == ST_FRM or currentState == ST_VAL) {
       SerialPrintDebugln("SD INFO");
       //pinMode(19, INPUT_PULLUP); //pullup GPIO2 for SD_MMC mode, you need 1-15kOm resistor connected to GPIO2 and GPIO19
       SD.end();
@@ -336,7 +337,7 @@ void setup() {
       #endif
     }
   //--------CONF FILE PARAMETERS ---------------------------------------------------------------------------
-    if (currentState == ST_CONFIG or currentState == ST_DEPLOY or currentState == ST_SEABED or currentState == ST_RELEASE or currentState == ST_DM or currentState == ST_LOWPWR or currentState == ST_FRM) {
+    if (currentState == ST_CONFIG or currentState == ST_DEPLOY or currentState == ST_SEABED or currentState == ST_RELEASE or currentState == ST_DM or currentState == ST_LOWPWR or currentState == ST_FRM or currentState == ST_VAL) {
       getInfoFromConfFile();   // To get all the informations put by the user in this conf file
       char locationSD[64];
       sprintf(locationSD, "/PopUpBuoy_%d", idBuoy);
@@ -413,7 +414,7 @@ void setup() {
       SerialPrintDebugln("GPS Module Setup ----> DONE");
     }
   //------- SATELLITE MODULE SETUP (KIM1 or Arribada, whichever is fitted) -----------------------------------
-    if (currentState == ST_DM or currentState == ST_LOWPWR or currentState == ST_FRM) {
+    if (currentState == ST_DM or currentState == ST_LOWPWR or currentState == ST_FRM or currentState == ST_VAL) {
       SerialPrintDebugln("Satellite Module Setup ---->");
 
       // Probes the socket, reads the module ID and cross-checks it against the
@@ -434,7 +435,7 @@ void setup() {
       SerialPrintDebugln("Satellite Module Setup ----> DONE");
     }
  //------- ADC SETUP ---------------------------------------------------------------------------------------
-  if (currentState == ST_DM or currentState == ST_LOWPWR or currentState == ST_FRM) {
+  if (currentState == ST_DM or currentState == ST_LOWPWR or currentState == ST_FRM or currentState == ST_VAL) {
     SerialPrintDebugln("ADC Setup ---->");
     adcSetup();
   }
@@ -1037,6 +1038,9 @@ void loop() {
           sleepSecondsAndGoTo(secondsBeforeNextStatellite, ST_LOWPWR);
         }
       break;
+    case ST_VAL:  // bench RF validation of the closed buoy (val_mode.cpp); ends in a deep sleep
+      runValidationMode();
+      break;
     case ST_FRM:  //Fast Recovery Mode
       writeLogFile("Wakeup");
       // --- INITIALIZING THE STATE 6  ---
@@ -1074,6 +1078,10 @@ void loop() {
             delay(3000);
             ret = tryUploadDataToUSV();
           }
+          // Whatever happened, the radio goes off before the next GPS message: on a V1 a WiFi radio still
+          // searching shares the supply with the Arribada and chops its bursts into pieces (Pluto, 15 Oct 2026).
+          wifiShutdown();
+          WiFi.mode(WIFI_OFF);
           if (ret == 0) {
             // Upload confirmed. Stay in FRM (do NOT drop to DM) and sleep 4 min,
             // then run the full upload cycle again — keeps offering the server

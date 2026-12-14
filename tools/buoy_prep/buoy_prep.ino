@@ -11,14 +11,15 @@
 //   RTC GET              -> NOW <unix> <iso>
 //   RTC SET <unix>       -> OK <unix> <iso>        (clears the lost-power flag)
 //   EE DUMP              -> EE b0 .. b7
-//   EE STATE <n>         -> OK EE b0 .. b7  (state n; bytes 1-5 and 7 cleared, as eeprom_state)
+//   EE STATE <n>         -> OK EE b0 .. b8  (state n, 0-7; bytes 1-5 and 7 cleared, as eeprom_state)
+//   EE NEXT <n>          -> OK EE b0 .. b8  (state the VAL state, 7, hands over to)
 //
 // The PUT keeps sd_put's safety: it writes <path>.tmp, re-reads it, counts the
 // lines and only then swaps it in, keeping the old file as <path>.bak. The card is
 // mounted per command and unmounted before the answer goes out.
 //
 // EEPROM layout mirrors eeprom_store.h: 0 state, 1 coverage state, 2-3 coverage
-// duration, 4 GPS-fail counter, 5 WiFi-fail counter, 6 synctime, 7 data-file done.
+// duration, 4 GPS-fail counter, 5 WiFi-fail counter, 6 synctime, 7 data-file done, 8 state after VAL.
 
 #include <SPI.h>
 #include <SD.h>
@@ -31,8 +32,9 @@
 #define SD_CS 5
 #define BAUD 921600
 #define BLOCK 64            // lines per acknowledgement; must match prepare_buoy.ps1
-#define EEPROM_SIZE 8
+#define EEPROM_SIZE 9
 #define EE_ADDR_DATA_DONE 7
+#define EE_ADDR_VAL_NEXT 8
 
 RTC_DS3231 rtc;
 static bool sdOk = false, rtcOk = false;
@@ -170,10 +172,16 @@ void loop() {
     eeDump("");
   } else if (cmd.startsWith("EE STATE ")) {
     const long n = cmd.substring(9).toInt();
-    if (n < 0 || n > 6) { Serial.println("FAIL argumentos"); return; }
+    if (n < 0 || n > 7) { Serial.println("FAIL argumentos"); return; }
     EEPROM.write(0, (uint8_t)n);
     for (int i = 1; i <= 5; i++) EEPROM.write(i, 0);
     EEPROM.write(EE_ADDR_DATA_DONE, 0);
+    EEPROM.commit();
+    eeDump("OK ");
+  } else if (cmd.startsWith("EE NEXT ")) {
+    const long n = cmd.substring(8).toInt();
+    if (n < 0 || n > 6 || n == 3) { Serial.println("FAIL argumentos"); return; }
+    EEPROM.write(EE_ADDR_VAL_NEXT, (uint8_t)n);
     EEPROM.commit();
     eeDump("OK ");
   } else {

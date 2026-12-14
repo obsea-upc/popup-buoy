@@ -10,6 +10,11 @@
 #define EE_ADDR_COUNTER_WIFI_FAIL 5  // consecutive WiFi failures
 #define EE_ADDR_SYNCTIME          6  // synctime hour
 #define EE_ADDR_DATA_DONE         7  // 1 = the seabed data file has been sent to the end
+#define EE_ADDR_VAL_NEXT          8  // state VAL hands over to (what prepare_buoy asked for)
+
+// State to go to after VAL (addr 8); out-of-range values read as ST_DM
+void eepromSaveValNext(int state);
+int  eepromReadValNext();
 
 // Initialisation
 void initializeEEPROM();

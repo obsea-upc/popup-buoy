@@ -54,7 +54,16 @@ param(
   [int]$TxSlot = -1,
   # Which data file goes on the card when the folder holds one per module. Empty
   # takes it from the fleet table below.
-  [ValidateSet('', 'kim', 'arribada')][string]$Module = ''
+  [ValidateSet('', 'kim', 'arribada')][string]$Module = '',
+  # The buoy is left in VAL (state 7): closed, in the fixture, it waits on the WiFi for
+  # tools/validate_buoy.py, and only then goes to -State. -NoVal leaves it straight in -State.
+  [switch]$NoVal,
+  # PC running validate_buoy.py, as the buoy will reach it on WiFi. Empty: this PC's Wi-Fi address.
+  [string]$ValServer = '',
+  [int]$ValPort = 8088,
+  # Validate from home: the buoy joins the home WiFi (WORK_home in secrets.h) instead of the lab's, and the
+  # PC may be on that network by cable. The network is compiled in: prepare again without it for the lab.
+  [switch]$HomeWifi
 )
 
 # Satellite module per buoy. From the 8 Oct 2026 campaign the KIM1 is parked and
@@ -71,6 +80,15 @@ if ($TxSlot -lt 0) {
 }
 if ($TxSlot -gt 5) { throw "TxSlot tiene que estar entre 0 y 5" }
 
+$Val = -not $NoVal
+if ($Val -and $HomeWifi -and -not $ValServer) {
+  # whichever interface has the default route; the Wi-Fi one may keep an old address while disconnected
+  $ValServer = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' } | Select-Object -First 1).IPv4Address.IPAddress | Select-Object -First 1
+}
+if ($Val -and -not $ValServer) {
+  $ValServer = (Get-NetIPAddress -AddressFamily IPv4 -InterfaceAlias 'Wi-Fi' -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress
+  if (-not $ValServer) { throw "VAL necesita la IP del PC en el wifi del laboratorio: conecta el wifi o pasa -ValServer <ip> (o -NoVal)" }
+}
 $steps = @(if ($Only.Count) { $Only } else { 'sd', 'rtc', 'ee', 'fw', 'verify' })   # @(): one step must stay a list
 if ($SkipRtc) { $steps = @($steps | Where-Object { $_ -ne 'rtc' }) }
 $needPrep = [bool]($steps | Where-Object { $_ -in 'sd', 'rtc', 'ee' })
@@ -117,13 +135,13 @@ function Assert-Port {
 
 # --- compile once, upload many -------------------------------------------------
 $cacheRoot = Join-Path $env:LOCALAPPDATA 'popup-buoy-build'
-function Get-Build($sketchRelative, $name) {
+function Get-Build($sketchRelative, $name, $define = '') {
   $dir = Join-Path $root $sketchRelative
   $out = Join-Path $cacheRoot $name
   $stamp = Join-Path $out '.stamp'
   $srcs = @(Get-ChildItem -Path $dir -File | Where-Object { $_.Extension -in '.ino', '.cpp', '.h', '.c' })
   $newest = ($srcs | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
-  $key = "$Fqbn|$newest|$($srcs.Count)"
+  $key = "$Fqbn|$newest|$($srcs.Count)" + $(if ($define) { "|$define" })
   if ((Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $key)) {
     Say "  $name ya compilado (sin cambios en el codigo)"
     return @{ dir = $dir; out = $out }
@@ -131,7 +149,8 @@ function Get-Build($sketchRelative, $name) {
   Say "  compilando $name (una vez; las siguientes boyas lo reutilizan)"
   New-Item -ItemType Directory -Force -Path $out | Out-Null
   $ErrorActionPreference = 'Continue'      # arduino-cli talks on stderr; that is not a failure
-  $log = & arduino-cli compile --fqbn $Fqbn --output-dir $out $dir 2>&1
+  $extra = @(if ($define) { '--build-property', "compiler.cpp.extra_flags=-D$define" })
+  $log = & arduino-cli compile --fqbn $Fqbn @extra --output-dir $out $dir 2>&1
   if ($LASTEXITCODE -ne 0) { Die "no compila ${name}: $($log | Select-Object -Last 15 | Out-String)" }
   Set-Content -Path $stamp -Value $key -Encoding ASCII
   return @{ dir = $dir; out = $out }
@@ -260,6 +279,7 @@ if (-not $minElev) { Die "conf.txt no trae MinElev" }
 if (-not ($conf | Where-Object { $_ -match '^idBuoy=' })) { Die "conf.txt no trae idBuoy" }
 if (-not ($conf | Where-Object { $_ -match '^TX_SLOT=' })) { Die "conf.txt no trae TX_SLOT (pon TX_SLOT=X)" }
 Say "conf.txt: MinElev=$minElev, idBuoy -> $Buoy, TX_SLOT -> $TxSlot (emite en el segundo $($TxSlot * 5 + 2.5))"
+if ($Val) { Say "queda en VAL: espera a validate_buoy en ${ValServer}:$ValPort y despues pasa a estado $State" }
 
 if (-not $DryRun) { Assert-Port; Say "$Port libre" }
 
@@ -275,8 +295,10 @@ if ($needPrep) {
       if ('sd' -in $steps) {
         if ($hello -notmatch 'sd=1') { Die "la placa no ve la tarjeta SD (bien metida? rele de SD?)" }
         $tmpConf = Join-Path $env:TEMP ("conf_boya{0}.txt" -f $Buoy)
-        ($conf | ForEach-Object { $_ -replace '^idBuoy=.*', "idBuoy=$Buoy" -replace '^TX_SLOT=.*', "TX_SLOT=$TxSlot" }) |
-          Set-Content -Path $tmpConf -Encoding ASCII
+        $patched = @($conf | Where-Object { $_ -notmatch '^VAL_(SERVER|PORT)=' } |
+          ForEach-Object { $_ -replace '^idBuoy=.*', "idBuoy=$Buoy" -replace '^TX_SLOT=.*', "TX_SLOT=$TxSlot" })
+        if ($Val) { $patched += "VAL_SERVER=$ValServer"; $patched += "VAL_PORT=$ValPort" }
+        $patched | Set-Content -Path $tmpConf -Encoding ASCII
         foreach ($f in $plan) { Put ($(if ($f.patch) { $tmpConf } else { $f.path })) $f.remote }
         if (-not $KeepLog) {
           $empty = Join-Path $env:TEMP 'empty_log.txt'; Set-Content -Path $empty -Value $null -Encoding ASCII
@@ -299,11 +321,14 @@ if ($needPrep) {
         Say "  reloj: estaba a $offB s, ahora a $offA s de la hora UTC del PC"
       }
       if ('ee' -in $steps) {
-        $sp.WriteLine("EE STATE $State"); $ee = Read-Until '^(OK EE|FAIL)' 2000
+        $first = if ($Val) { 7 } else { $State }
+        $sp.WriteLine("EE STATE $first"); $ee = Read-Until '^(OK EE|FAIL)' 2000
         if ($ee -notmatch '^OK EE') { Die "la EEPROM no contesto: $ee" }
+        if ($Val) { $sp.WriteLine("EE NEXT $State"); $ee = Read-Until '^(OK EE|FAIL)' 2000 }
         $bytes = @(($ee -replace '^OK EE ', '') -split '\s+')
-        if ([int]$bytes[0] -ne $State -or [int]$bytes[7] -ne 0) { Die "la EEPROM quedo en '$ee'" }
-        Say "  EEPROM: estado $State, contadores a cero, marca de fichero agotado limpia"
+        if ([int]$bytes[0] -ne $first -or [int]$bytes[7] -ne 0) { Die "la EEPROM quedo en '$ee'" }
+        if ($Val -and [int]$bytes[8] -ne $State) { Die "la EEPROM no guardo el estado de despues de VAL: '$ee'" }
+        Say ("  EEPROM: estado $first" + $(if ($Val) { " (VAL), despues $State" } else { "" }) + ", contadores a cero, marca de fichero agotado limpia")
       }
     } finally { if ($sp -and $sp.IsOpen) { $sp.Close() } }
   }
@@ -311,7 +336,7 @@ if ($needPrep) {
 
 if ('fw' -in $steps) {
   Head "Firmware de mision"
-  $fw = Get-Build '.' 'popup-buoy'
+  $fw = if ($HomeWifi) { Say '  WiFi de casa (WORK_home)'; Get-Build '.' 'popup-buoy-home' 'WORK_home' } else { Get-Build '.' 'popup-buoy' }
   Upload $fw 'popup-buoy'
 }
 
@@ -325,6 +350,7 @@ $v = New-Object IO.Ports.SerialPort($Port, 115200, 'None', 8, 'One')
 $v.DtrEnable = $false; $v.RtsEnable = $false; $v.ReadTimeout = 200; $v.NewLine = "`n"
 try { $v.Open() } catch [UnauthorizedAccessException] { Die "$Port OCUPADO: cierra el monitor serie" }
 $notDetected = 0
+$valSeen = $null
 try {
   # Pulse EN (it follows RTS on the CH9102) so the whole boot is heard.
   $v.RtsEnable = $true; Start-Sleep -Milliseconds 100; $v.RtsEnable = $false
@@ -335,6 +361,7 @@ try {
     if ($l -match 'NOT DETECTED') { $notDetected++; if ($notDetected -ge 3) { break } }
     # The row count is the last thing printed before the first session: stop there.
     if ($l -match 'MaxRowDataFile is : \d+') { Start-Sleep -Milliseconds 300; break }
+    if ($l -match 'VAL: validation mode') { $valSeen = $l; Start-Sleep -Milliseconds 1500; break }
   }
 } finally { if ($v.IsOpen) { $v.Close() } }
 
@@ -383,7 +410,8 @@ if ($seenBatt) { Say ("bateria: " + ($seenBatt -replace '^.*Vin', 'Vin')) }
 if ($seenRows -match 'MaxRowDataFile is : (\d+)') {
   if ([int]$Matches[1] -eq $expected) { Say "dataFile: la boya lee $($Matches[1]) filas, las que subimos" }
   else { Warn "la boya lee $($Matches[1]) filas y subimos $expected" }
-} elseif ($notDetected -lt 3) { Warn "no he visto el numero de filas en el arranque" }
+} elseif ($Val -and $valSeen) { Say "dataFile: en VAL la boya no lo lee al arrancar (se comprobo al subirlo)" }
+elseif ($notDetected -lt 3) { Warn "no he visto el numero de filas en el arranque" }
 if ($seenElev -match 'Minimum Elevation: ([\d\.]+)') {
   if ([double]$Matches[1] -eq [double]$minElev) { Say "MinElev leido por la boya: $($Matches[1])" }
   else { Warn "la boya lee MinElev $($Matches[1]) y conf.txt dice $minElev" }
@@ -393,11 +421,12 @@ if ($seenSlot -match 'TX slot: (\d+)') {
   else { Warn "la boya lee el hueco $($Matches[1]) y se pidio $TxSlot" }
 } else { Warn "no he visto TX slot en el arranque" }
 if ($seenState -match ': (\w+)') {
-  $want = @{ 0='CONFIG'; 1='DEPLOY'; 2='SEABED'; 4='DM'; 5='LOWPWR'; 6='FRM' }[$State]
+  $want = @{ 0='CONFIG'; 1='DEPLOY'; 2='SEABED'; 4='DM'; 5='LOWPWR'; 6='FRM'; 7='VAL' }[$(if ($Val) { 7 } else { $State })]
   if ($Matches[1] -eq $want) { Say "estado al arrancar: $($Matches[1])" } else { Warn "arranca en $($Matches[1]) y se pidio $want" }
 } else { Warn "no he visto el estado al arrancar" }
 
 Say ("  ({0:N0} s)" -f $lap.Elapsed.TotalSeconds)
 Write-Output ""
-if ($ok) { Say ("BOYA $Buoy LISTA en {0:N0} s." -f $total.Elapsed.TotalSeconds) }
+if ($Val -and $valSeen) { Say ($valSeen -replace '^.*VAL: ', 'VAL: ') }
+if ($ok) { Say ("BOYA $Buoy LISTA en {0:N0} s." -f $total.Elapsed.TotalSeconds); if ($Val) { Say "Cierrala, ponla en el soporte con la bateria y lanza: python tools/validate_buoy.py --buoy $Buoy" } }
 else { Say ("BOYA ${Buoy}: revisa los avisos de arriba ({0:N0} s)." -f $total.Elapsed.TotalSeconds); exit 1 }

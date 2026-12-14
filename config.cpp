@@ -17,6 +17,8 @@ extern char PWR2[10];
 extern char PWR3[10];
 extern int fileBlinkLed;
 extern float Bat_critlevel;
+extern String valServer;   // val_mode.cpp
+extern int valPort;
 
 // Timing / sleep configuration owned by this module (declared extern in config.h).
 int maxWIFITimeout;
@@ -174,6 +176,15 @@ void getInfoFromConfFile() {
       if (VariableNameStr == "TX_SLOT") {
         txSetSlotConfig(DataFromVariable);
         writeLogFile("TX slot: " + String(DataFromVariable));
+      }
+
+      // Bench validation (state VAL): the PC running tools/validate_buoy.py, on the WiFi of WIFI_SSID.
+      if (VariableNameStr == "VAL_SERVER") {
+        valServer = line.substring(line.indexOf('=') + 1); valServer.trim();
+        writeLogFile("VAL server: " + valServer);
+      }
+      if (VariableNameStr == "VAL_PORT") {
+        valPort = DataFromVariable;
       }
 
       // To add other lines in the file, just follow the same architecture with the "=" in the middle and add here an else if with the right condition
