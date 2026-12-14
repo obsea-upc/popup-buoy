@@ -60,7 +60,10 @@ param(
   [switch]$NoVal,
   # PC running validate_buoy.py, as the buoy will reach it on WiFi. Empty: this PC's Wi-Fi address.
   [string]$ValServer = '',
-  [int]$ValPort = 8088
+  [int]$ValPort = 8088,
+  # Validate from home: the buoy joins the home WiFi (WORK_home in secrets.h) instead of the lab's, and the
+  # PC may be on that network by cable. The network is compiled in: prepare again without it for the lab.
+  [switch]$HomeWifi
 )
 
 # Satellite module per buoy. From the 8 Oct 2026 campaign the KIM1 is parked and
@@ -78,6 +81,10 @@ if ($TxSlot -lt 0) {
 if ($TxSlot -gt 5) { throw "TxSlot tiene que estar entre 0 y 5" }
 
 $Val = -not $NoVal
+if ($Val -and $HomeWifi -and -not $ValServer) {
+  # whichever interface has the default route; the Wi-Fi one may keep an old address while disconnected
+  $ValServer = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' } | Select-Object -First 1).IPv4Address.IPAddress | Select-Object -First 1
+}
 if ($Val -and -not $ValServer) {
   $ValServer = (Get-NetIPAddress -AddressFamily IPv4 -InterfaceAlias 'Wi-Fi' -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress
   if (-not $ValServer) { throw "VAL necesita la IP del PC en el wifi del laboratorio: conecta el wifi o pasa -ValServer <ip> (o -NoVal)" }
@@ -128,13 +135,13 @@ function Assert-Port {
 
 # --- compile once, upload many -------------------------------------------------
 $cacheRoot = Join-Path $env:LOCALAPPDATA 'popup-buoy-build'
-function Get-Build($sketchRelative, $name) {
+function Get-Build($sketchRelative, $name, $define = '') {
   $dir = Join-Path $root $sketchRelative
   $out = Join-Path $cacheRoot $name
   $stamp = Join-Path $out '.stamp'
   $srcs = @(Get-ChildItem -Path $dir -File | Where-Object { $_.Extension -in '.ino', '.cpp', '.h', '.c' })
   $newest = ($srcs | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
-  $key = "$Fqbn|$newest|$($srcs.Count)"
+  $key = "$Fqbn|$newest|$($srcs.Count)" + $(if ($define) { "|$define" })
   if ((Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $key)) {
     Say "  $name ya compilado (sin cambios en el codigo)"
     return @{ dir = $dir; out = $out }
@@ -142,7 +149,8 @@ function Get-Build($sketchRelative, $name) {
   Say "  compilando $name (una vez; las siguientes boyas lo reutilizan)"
   New-Item -ItemType Directory -Force -Path $out | Out-Null
   $ErrorActionPreference = 'Continue'      # arduino-cli talks on stderr; that is not a failure
-  $log = & arduino-cli compile --fqbn $Fqbn --output-dir $out $dir 2>&1
+  $extra = @(if ($define) { '--build-property', "compiler.cpp.extra_flags=-D$define" })
+  $log = & arduino-cli compile --fqbn $Fqbn @extra --output-dir $out $dir 2>&1
   if ($LASTEXITCODE -ne 0) { Die "no compila ${name}: $($log | Select-Object -Last 15 | Out-String)" }
   Set-Content -Path $stamp -Value $key -Encoding ASCII
   return @{ dir = $dir; out = $out }
@@ -328,7 +336,7 @@ if ($needPrep) {
 
 if ('fw' -in $steps) {
   Head "Firmware de mision"
-  $fw = Get-Build '.' 'popup-buoy'
+  $fw = if ($HomeWifi) { Say '  WiFi de casa (WORK_home)'; Get-Build '.' 'popup-buoy-home' 'WORK_home' } else { Get-Build '.' 'popup-buoy' }
   Upload $fw 'popup-buoy'
 }
 

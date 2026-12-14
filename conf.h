@@ -65,7 +65,9 @@ inline const char* stateName(int s) {
 //#define WORK_office // comment when working from home
 //#define WORK_home
 //#define WORK_enoc
-#define WORK_office2 
+#ifndef WORK_home        // prepare_buoy -HomeWifi defines it on the command line
+#define WORK_office2
+#endif
 #define WORK_rasp
 //#define WORK_vela
 //#define WORK_intothedeep
